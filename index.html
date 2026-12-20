@@ -432,9 +432,17 @@ body[data-theme-mode="dark"] .dashboard-tile,body[data-theme-mode="dark"] .repor
     return null;
   }
   const OFFLINE_LAST_USER_KEY='madresehyar_offline_last_user';
-  function saveOfflineProfile(userId,profileData,schoolName){
+  function saveOfflineProfile(userId,profileData,schoolName,authEmail=''){
     try{
-      localStorage.setItem(offlineProfileKey(userId),JSON.stringify({profile:profileData,schoolName:schoolName||'مدرسه‌یار',savedAt:new Date().toISOString()}));
+      // The auth provider's verified email is authoritative. Some legacy profile
+      // rows have an empty email, which previously made the offline gate reject
+      // an otherwise active account on this device.
+      const normalizedProfile={...profileData,user_id:String(userId),email:String(authEmail||profileData?.email||'').trim().toLowerCase()};
+      const snapshot={profile:normalizedProfile,schoolName:schoolName||'مدرسه‌یار',savedAt:new Date().toISOString()};
+      localStorage.setItem(offlineProfileKey(userId),JSON.stringify(snapshot));
+      // Verify the write before publishing the last-user pointer.
+      const check=readOfflineProfile(userId);
+      if(!check?.profile || check.profile.user_id!==String(userId) || check.profile.email!==normalizedProfile.email) throw new Error('ذخیره نمایه آفلاین تأیید نشد');
       // Keep our own pointer to the last server-verified account. Do not depend
       // on the auth SDK being able to refresh/read its token while offline.
       localStorage.setItem(OFFLINE_LAST_USER_KEY,String(userId));
@@ -543,7 +551,7 @@ body[data-theme-mode="dark"] .dashboard-tile,body[data-theme-mode="dark"] .repor
       catch(_){const previous=readOfflineProfile(user.id);if(previous?.schoolName)currentSchoolName=previous.schoolName;}
     }
     // Cache only the server-verified active profile and authoritative role; never cache passwords.
-    if(profile.status==='active'||profile.role==='super_admin')saveOfflineProfile(user.id,profile,currentSchoolName);
+    if(profile.status==='active'||profile.role==='super_admin')saveOfflineProfile(user.id,profile,currentSchoolName,user.email||'');
     show($('pendingSection'),false);show($('appSection'),true);show($('logoutBtn'),true);show($('menuToggle'),true);show($('profileBtn'),true);show($('installBtn'),true);show($('updateBtn'),true);
     renderWelcomeIdentity();
     applyUserTheme();
