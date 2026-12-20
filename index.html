@@ -330,7 +330,6 @@ body[data-theme-mode="dark"] .dashboard-tile,body[data-theme-mode="dark"] .repor
     if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier)){msg($('authMsg'),'آدرس ایمیل معتبر وارد کنید.');return;}
     // Offline access is limited to the previously server-verified account on this device.
     if(!navigator.onLine){
-      if(identifier!==OFFLINE_ALLOWED_EMAIL){msg($('authMsg'),'ورود آفلاین فقط برای حساب تعیین‌شده روی همین دستگاه فعال است.');return;}
       if(enterLastOfflineSession(identifier))return;
       msg($('authMsg'),'اطلاعات ورود آفلاین این حساب روی این دستگاه ذخیره نشده است. ابتدا با اینترنت وارد همین حساب شوید.');return;
     }
@@ -340,12 +339,12 @@ body[data-theme-mode="dark"] .dashboard-tile,body[data-theme-mode="dark"] .repor
     try{
       const {data,error}=await client.auth.signInWithPassword(credentials);
       if(error){
-        if(isNetworkFailure(error) && identifier===OFFLINE_ALLOWED_EMAIL && enterLastOfflineSession(identifier))return;
+        if(isNetworkFailure(error) && enterLastOfflineSession(identifier))return;
         msg($('authMsg'),'ورود ناموفق: '+error.message);return;
       }
       await loadSession(data.user);
     }catch(error){
-      if(isNetworkFailure(error) && identifier===OFFLINE_ALLOWED_EMAIL && enterLastOfflineSession(identifier))return;
+      if(isNetworkFailure(error) && enterLastOfflineSession(identifier))return;
       msg($('authMsg'),'ورود ناموفق: '+(error?.message||'خطای ارتباط با سرور'));
     }
   });
@@ -434,31 +433,27 @@ body[data-theme-mode="dark"] .dashboard-tile,body[data-theme-mode="dark"] .repor
   const OFFLINE_LAST_USER_KEY='madresehyar_offline_last_user';
   function saveOfflineProfile(userId,profileData,schoolName,authEmail=''){
     try{
-      // The auth provider's verified email is authoritative. Some legacy profile
-      // rows have an empty email, which previously made the offline gate reject
-      // an otherwise active account on this device.
+      // Save only a profile and role already verified by the server.
       const normalizedProfile={...profileData,user_id:String(userId),email:String(authEmail||profileData?.email||'').trim().toLowerCase()};
+      if(!normalizedProfile.email) throw new Error('ایمیل حساب برای ذخیره آفلاین موجود نیست');
       const snapshot={profile:normalizedProfile,schoolName:schoolName||'مدرسه‌یار',savedAt:new Date().toISOString()};
       localStorage.setItem(offlineProfileKey(userId),JSON.stringify(snapshot));
-      // Verify the write before publishing the last-user pointer.
       const check=readOfflineProfile(userId);
       if(!check?.profile || check.profile.user_id!==String(userId) || check.profile.email!==normalizedProfile.email) throw new Error('ذخیره نمایه آفلاین تأیید نشد');
-      // Keep our own pointer to the last server-verified account. Do not depend
-      // on the auth SDK being able to refresh/read its token while offline.
       localStorage.setItem(OFFLINE_LAST_USER_KEY,String(userId));
-    }catch(e){console.warn('Offline profile could not be saved:',e);}
+      if(localStorage.getItem(OFFLINE_LAST_USER_KEY)!==String(userId)) throw new Error('شناسه آخرین حساب ذخیره نشد');
+      return true;
+    }catch(e){console.warn('Offline profile could not be saved:',e);return false;}
   }
-  const OFFLINE_ALLOWED_EMAIL='dadshahimm@gmail.com';
   function enterLastOfflineSession(requestedEmail=''){
     try{
       const email=String(requestedEmail||'').trim().toLowerCase();
-      if(email && email!==OFFLINE_ALLOWED_EMAIL)return false;
       const userId=localStorage.getItem(OFFLINE_LAST_USER_KEY);
       if(!userId)return false;
       const saved=readOfflineProfile(userId);
       if(!saved?.profile || saved.profile.user_id!==userId)return false;
       const cachedEmail=String(saved.profile.email||'').trim().toLowerCase();
-      if(cachedEmail!==OFFLINE_ALLOWED_EMAIL || (email && cachedEmail!==email))return false;
+      if(!cachedEmail || (email && cachedEmail!==email))return false;
       return enterOfflineSession({id:userId,email:cachedEmail});
     }catch(_){return false;}
   }
@@ -473,7 +468,7 @@ body[data-theme-mode="dark"] .dashboard-tile,body[data-theme-mode="dark"] .repor
     show($('logoutBtn'),true);show($('menuToggle'),true);show($('profileBtn'),true);show($('installBtn'),true);show($('updateBtn'),false);
     renderWelcomeIdentity();applyUserTheme();activeView='home';renderApp();
     msg($('authMsg'),'');
-    const note=document.createElement('div');note.className='notice';note.textContent='حالت آفلاین: اطلاعات نمایه و سطح دسترسی از آخرین ورود آنلاین این دستگاه استفاده شده است. بخش‌هایی که به سرور نیاز دارند تا اتصال اینترنت برقرار نشود به‌روز نمی‌شوند.';
+    const note=document.createElement('div');note.className='notice';note.textContent='حالت آفلاین: نمایه و سطح دسترسی از آخرین ورود آنلاین این دستگاه بازیابی شده است. این ورود با رمز عبور دوباره احراز هویت نمی‌شود؛ دستگاه را در اختیار دیگران نگذارید. بخش‌های وابسته به سرور تا زمان اتصال اینترنت به‌روز نمی‌شوند.';
     const host=$('dashboardView');if(host)host.prepend(note);
     return true;
   }
@@ -546,11 +541,14 @@ body[data-theme-mode="dark"] .dashboard-tile,body[data-theme-mode="dark"] .repor
       return;
     }
     currentSchoolName=profile.role==='super_admin'?'مدیریت مرکزی مدرسه‌یار':'مدرسه‌یار';
+    // Persist the verified identity before any optional school-name request.
+    const offlineSaved=saveOfflineProfile(user.id,profile,currentSchoolName,user.email||'');
+    if(!offlineSaved) console.warn('مدرسه‌یار: ذخیره ورود آفلاین انجام نشد؛ فضای ذخیره‌سازی مرورگر را بررسی کنید.');
     if(profile.school_id){
       try{const schoolResult=await client.from('schools').select('name').eq('id',profile.school_id).maybeSingle();if(!schoolResult.error&&schoolResult.data?.name)currentSchoolName=schoolResult.data.name;}
       catch(_){const previous=readOfflineProfile(user.id);if(previous?.schoolName)currentSchoolName=previous.schoolName;}
     }
-    // Cache only the server-verified active profile and authoritative role; never cache passwords.
+    // Refresh the cached school name; the profile and role were server-verified above.
     if(profile.status==='active'||profile.role==='super_admin')saveOfflineProfile(user.id,profile,currentSchoolName,user.email||'');
     show($('pendingSection'),false);show($('appSection'),true);show($('logoutBtn'),true);show($('menuToggle'),true);show($('profileBtn'),true);show($('installBtn'),true);show($('updateBtn'),true);
     renderWelcomeIdentity();
@@ -1196,7 +1194,7 @@ body[data-theme-mode="dark"] .dashboard-tile,body[data-theme-mode="dark"] .repor
     });
   }
 
-  $('logoutBtn').onclick=async()=>{const oldUserId=currentUser?.id;if(client) await client.auth.signOut();if(oldUserId)localStorage.removeItem(offlineProfileKey(oldUserId));if(!oldUserId||localStorage.getItem(OFFLINE_LAST_USER_KEY)===String(oldUserId))localStorage.removeItem(OFFLINE_LAST_USER_KEY);currentUser=null;profile=null;activeView='home';closeDrawer();show($('appSection'),false);show($('pendingSection'),false);show($('authSection'),true);show($('logoutBtn'),false);show($('menuToggle'),false);show($('profileBtn'),false);show($('updateBtn'),false);show($('installBtn'),false);$('appWindowOverlay').classList.remove('open');$('headerSchoolName').textContent='مدرسه‌یار';$('authMsg').textContent='';};
+  $('logoutBtn').onclick=async()=>{const oldUserId=currentUser?.id;if(client) await client.auth.signOut();/* Keep the last verified offline profile on this device after sign-out. */currentUser=null;profile=null;activeView='home';closeDrawer();show($('appSection'),false);show($('pendingSection'),false);show($('authSection'),true);show($('logoutBtn'),false);show($('menuToggle'),false);show($('profileBtn'),false);show($('updateBtn'),false);show($('installBtn'),false);$('appWindowOverlay').classList.remove('open');$('headerSchoolName').textContent='مدرسه‌یار';$('authMsg').textContent='';};
   if(client){
     client.auth.getSession().then(({data,error})=>{
       if(data?.session){loadSession(data.session.user);return;}
