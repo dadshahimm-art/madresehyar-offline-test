@@ -391,10 +391,37 @@ body[data-theme-mode="dark"] .dashboard-tile,body[data-theme-mode="dark"] .repor
     $('headerSchoolName').textContent=currentSchoolName||'مدرسه‌یار';
   }
 
+  // Offline identity snapshot: only created after the server confirms an active account.
+  function offlineProfileKey(userId){return 'madresehyar_offline_profile_'+userId;}
+  function readOfflineProfile(userId){try{const raw=localStorage.getItem(offlineProfileKey(userId));return raw?JSON.parse(raw):null;}catch(_){return null;}}
+  function saveOfflineProfile(userId,profileData,schoolName){
+    try{localStorage.setItem(offlineProfileKey(userId),JSON.stringify({profile:profileData,schoolName:schoolName||'مدرسه‌یار',savedAt:new Date().toISOString()}));}catch(e){console.warn('Offline profile could not be saved:',e);}
+  }
+  function enterOfflineSession(user){
+    const saved=readOfflineProfile(user.id);
+    if(!saved || !saved.profile || saved.profile.user_id!==user.id || (saved.profile.status!=='active' && saved.profile.role!=='super_admin')){
+      show($('appSection'),false);show($('pendingSection'),false);show($('authSection'),true);
+      msg($('authMsg'),'برای ورود آفلاین، ابتدا باید همین حساب را با اینترنت وارد کنید و اتصال را کامل انجام دهید.');return false;
+    }
+    currentUser=user;profile=saved.profile;currentSchoolName=saved.schoolName||'مدرسه‌یار';
+    show($('authSection'),false);show($('setupNotice'),false);show($('pendingSection'),false);show($('appSection'),true);
+    show($('logoutBtn'),true);show($('menuToggle'),true);show($('profileBtn'),true);show($('installBtn'),true);show($('updateBtn'),false);
+    renderWelcomeIdentity();applyUserTheme();activeView='home';renderApp();
+    msg($('authMsg'),'');
+    const note=document.createElement('div');note.className='notice';note.textContent='حالت آفلاین: اطلاعات نمایه و سطح دسترسی از آخرین ورود آنلاین این دستگاه استفاده شده است. بخش‌هایی که به سرور نیاز دارند تا اتصال اینترنت برقرار نشود به‌روز نمی‌شوند.';
+    const host=$('dashboardView');if(host)host.prepend(note);
+    return true;
+  }
+
   async function loadSession(user){
     currentUser=user;
+    if(!navigator.onLine){enterOfflineSession(user);return;}
     const profileFields='user_id,username,full_name,email,role,status,phone,school_id,avatar_url';
     let {data,error}=await client.from('user_profiles').select(profileFields).eq('user_id',user.id).maybeSingle();
+    if(error){
+      if(!navigator.onLine){enterOfflineSession(user);return;}
+      msg($('authMsg'),'دریافت پروفایل ناموفق بود: '+error.message);return;
+    }
     if(error){msg($('authMsg'),'دریافت پروفایل ناموفق بود: '+error.message);return;}
     if(!data){
       const meta=user.user_metadata||{};
@@ -449,7 +476,12 @@ body[data-theme-mode="dark"] .dashboard-tile,body[data-theme-mode="dark"] .repor
       return;
     }
     currentSchoolName=profile.role==='super_admin'?'مدیریت مرکزی مدرسه‌یار':'مدرسه‌یار';
-    if(profile.school_id){const schoolResult=await client.from('schools').select('name').eq('id',profile.school_id).maybeSingle();if(!schoolResult.error&&schoolResult.data?.name)currentSchoolName=schoolResult.data.name;}
+    if(profile.school_id){
+      try{const schoolResult=await client.from('schools').select('name').eq('id',profile.school_id).maybeSingle();if(!schoolResult.error&&schoolResult.data?.name)currentSchoolName=schoolResult.data.name;}
+      catch(_){const previous=readOfflineProfile(user.id);if(previous?.schoolName)currentSchoolName=previous.schoolName;}
+    }
+    // Cache only the server-verified active profile and authoritative role; never cache passwords.
+    if(profile.status==='active'||profile.role==='super_admin')saveOfflineProfile(user.id,profile,currentSchoolName);
     show($('pendingSection'),false);show($('appSection'),true);show($('logoutBtn'),true);show($('menuToggle'),true);show($('profileBtn'),true);show($('installBtn'),true);show($('updateBtn'),true);
     renderWelcomeIdentity();
     applyUserTheme();
@@ -1094,7 +1126,7 @@ body[data-theme-mode="dark"] .dashboard-tile,body[data-theme-mode="dark"] .repor
     });
   }
 
-  $('logoutBtn').onclick=async()=>{if(client) await client.auth.signOut();currentUser=null;profile=null;activeView='home';closeDrawer();show($('appSection'),false);show($('pendingSection'),false);show($('authSection'),true);show($('logoutBtn'),false);show($('menuToggle'),false);show($('profileBtn'),false);show($('updateBtn'),false);show($('installBtn'),false);$('appWindowOverlay').classList.remove('open');$('headerSchoolName').textContent='مدرسه‌یار';$('authMsg').textContent='';};
+  $('logoutBtn').onclick=async()=>{const oldUserId=currentUser?.id;if(client) await client.auth.signOut();if(oldUserId)localStorage.removeItem(offlineProfileKey(oldUserId));currentUser=null;profile=null;activeView='home';closeDrawer();show($('appSection'),false);show($('pendingSection'),false);show($('authSection'),true);show($('logoutBtn'),false);show($('menuToggle'),false);show($('profileBtn'),false);show($('updateBtn'),false);show($('installBtn'),false);$('appWindowOverlay').classList.remove('open');$('headerSchoolName').textContent='مدرسه‌یار';$('authMsg').textContent='';};
   if(client){
     client.auth.getSession().then(({data})=>{if(data.session)loadSession(data.session.user);});
     client.auth.onAuthStateChange((_event,session)=>{if(session && !profile) setTimeout(()=>loadSession(session.user),0);});

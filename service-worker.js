@@ -1,27 +1,51 @@
-/* Madresehyar offline shell worker - test branch only */
+/* Madresehyar Service Worker
+ * Offline app-shell caching for the GitHub Pages deployment.
+ * IMPORTANT: authenticated API/database requests are always network-only.
+ */
 'use strict';
-const CACHE_PREFIX = 'madresehyar-offline-';
-const SHELL_CACHE = CACHE_PREFIX + 'shell-v2';
-const LIB_CACHE = CACHE_PREFIX + 'libraries-v2';
-const SHELL_URLS = ['./', './index.html'];
-const LIBRARY_URLS = [
-  'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2'
-];
+
+const CACHE_PREFIX = 'madresehyar-shell-';
+const CACHE_VERSION = 'v3';
+const CACHE_NAME = CACHE_PREFIX + CACHE_VERSION;
+const APP_SHELL_URL = new URL('./', self.registration.scope).href;
+const SUPABASE_CLIENT_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2';
+const ALLOWED_CDN_HOSTS = new Set(['cdn.jsdelivr.net']);
+
+async function cacheFirst(request) {
+  const cache = await caches.open(CACHE_NAME);
+  const cached = await cache.match(request);
+  if (cached) return cached;
+  const response = await fetch(request);
+  if (response && (response.ok || response.type === 'opaque')) {
+    await cache.put(request, response.clone());
+  }
+  return response;
+}
 
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
-    const shell = await caches.open(SHELL_CACHE);
-    for (const url of SHELL_URLS) {
-      try { await shell.add(new Request(url, {cache: 'reload'})); }
-      catch (error) { console.warn('Could not precache shell resource:', url, error); }
+    const cache = await caches.open(CACHE_NAME);
+
+    // Cache the app shell first. A failed CDN request must not prevent SW installation.
+    try {
+      const shellResponse = await fetch(APP_SHELL_URL, { cache: 'reload' });
+      if (shellResponse.ok) await cache.put(APP_SHELL_URL, shellResponse.clone());
+    } catch (error) {
+      console.warn('[Madresehyar SW] App shell precache failed:', error);
     }
-    const libs = await caches.open(LIB_CACHE);
-    for (const url of LIBRARY_URLS) {
-      try {
-        const response = await fetch(url, {mode: 'cors', cache: 'reload'});
-        if (response.ok) await libs.put(url, response);
-      } catch (error) { console.warn('Could not precache library:', url, error); }
+
+    // The app loads Supabase JS from jsDelivr. Cache this exact URL during the
+    // first online installation so the app can initialize offline afterwards.
+    try {
+      const supabaseRequest = new Request(SUPABASE_CLIENT_URL, { mode: 'cors' });
+      const supabaseResponse = await fetch(supabaseRequest, { cache: 'reload' });
+      if (supabaseResponse.ok) {
+        await cache.put(supabaseRequest, supabaseResponse.clone());
+      }
+    } catch (error) {
+      console.warn('[Madresehyar SW] Supabase CDN precache failed:', error);
     }
+
     await self.skipWaiting();
   })());
 });
@@ -29,64 +53,49 @@ self.addEventListener('install', event => {
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
-    await Promise.all(keys.filter(key => key.startsWith(CACHE_PREFIX) && ![SHELL_CACHE, LIB_CACHE].includes(key)).map(key => caches.delete(key)));
+    await Promise.all(
+      keys
+        .filter(key => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME)
+        .map(key => caches.delete(key))
+    );
     await self.clients.claim();
   })());
 });
 
 self.addEventListener('fetch', event => {
   const request = event.request;
-  if (request.method !== 'GET') return; // Never cache writes, auth, or database mutations.
+  if (request.method !== 'GET') return;
+
   const url = new URL(request.url);
+  const scopeUrl = new URL(self.registration.scope);
+  const sameOriginAndInScope = url.origin === scopeUrl.origin && url.pathname.startsWith(scopeUrl.pathname);
+  const approvedSupabaseCdn = ALLOWED_CDN_HOSTS.has(url.hostname) &&
+    url.href.split('?')[0] === SUPABASE_CLIENT_URL;
 
-  // Cache the Supabase browser library so the application shell can load offline.
-  if (LIBRARY_URLS.some(item => url.href === item || url.href.startsWith('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2'))) {
-    event.respondWith((async () => {
-      const cache = await caches.open(LIB_CACHE);
-      const cached = await cache.match(request) || await cache.match(LIBRARY_URLS[0]);
-      if (cached) return cached;
-      try {
-        const response = await fetch(request);
-        if (response.ok) await cache.put(request, response.clone());
-        return response;
-      } catch (_) {
-        return new Response('کتابخانه موردنیاز مدرسه‌یار هنوز ذخیره نشده است. یک‌بار با اینترنت برنامه را باز کنید.', {status: 503, headers: {'Content-Type':'text/plain; charset=utf-8'}});
-      }
-    })());
-    return;
-  }
+  // Never cache authentication, database, storage, RPC, or other API traffic.
+  if (!sameOriginAndInScope && !approvedSupabaseCdn) return;
 
-  // App navigation: network first, then the cached application shell.
-  if (request.mode === 'navigate' || (url.origin === self.location.origin && (url.pathname.endsWith('/') || url.pathname.endsWith('/index.html')))) {
+  if (request.mode === 'navigate' && sameOriginAndInScope) {
     event.respondWith((async () => {
       try {
         const response = await fetch(request);
         if (response && response.ok) {
-          const cache = await caches.open(SHELL_CACHE);
-          await cache.put('./index.html', response.clone());
+          const cache = await caches.open(CACHE_NAME);
+          await cache.put(APP_SHELL_URL, response.clone());
         }
         return response;
       } catch (_) {
-        const cache = await caches.open(SHELL_CACHE);
-        return (await cache.match(request)) || (await cache.match('./index.html')) || new Response('نسخه آفلاین مدرسه‌یار هنوز ذخیره نشده است.', {status: 503, headers: {'Content-Type':'text/plain; charset=utf-8'}});
+        const cache = await caches.open(CACHE_NAME);
+        return (await cache.match(APP_SHELL_URL)) || new Response(
+          '<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>مدرسه‌یار</title><body style="font-family:Tahoma,Arial;text-align:center;padding:32px;line-height:2"><h2>مدرسه‌یار</h2><p>نسخه آفلاین برنامه در دسترس نیست. یک‌بار با اینترنت وارد برنامه شوید تا فایل‌های ضروری ذخیره شوند.</p></body></html>',
+          { headers: { 'Content-Type': 'text/html; charset=utf-8' }, status: 503 }
+        );
       }
     })());
     return;
   }
 
-  // Same-origin static resources: cache first, then network.
-  if (url.origin === self.location.origin) {
-    event.respondWith((async () => {
-      const cache = await caches.open(SHELL_CACHE);
-      const cached = await cache.match(request);
-      if (cached) return cached;
-      try {
-        const response = await fetch(request);
-        if (response.ok) await cache.put(request, response.clone());
-        return response;
-      } catch (_) {
-        return new Response('', {status: 503, statusText: 'Offline'});
-      }
-    })());
-  }
+  // Cache-first only for the app's static same-origin files and the Supabase JS
+  // library. API endpoints on other hosts are intentionally left untouched.
+  event.respondWith(cacheFirst(request).catch(() => Response.error()));
 });
