@@ -416,8 +416,23 @@ body[data-theme-mode="dark"] .dashboard-tile,body[data-theme-mode="dark"] .repor
     }
     return null;
   }
+  const OFFLINE_LAST_USER_KEY='madresehyar_offline_last_user';
   function saveOfflineProfile(userId,profileData,schoolName){
-    try{localStorage.setItem(offlineProfileKey(userId),JSON.stringify({profile:profileData,schoolName:schoolName||'مدرسه‌یار',savedAt:new Date().toISOString()}));}catch(e){console.warn('Offline profile could not be saved:',e);}
+    try{
+      localStorage.setItem(offlineProfileKey(userId),JSON.stringify({profile:profileData,schoolName:schoolName||'مدرسه‌یار',savedAt:new Date().toISOString()}));
+      // Keep our own pointer to the last server-verified account. Do not depend
+      // on the auth SDK being able to refresh/read its token while offline.
+      localStorage.setItem(OFFLINE_LAST_USER_KEY,String(userId));
+    }catch(e){console.warn('Offline profile could not be saved:',e);}
+  }
+  function enterLastOfflineSession(){
+    try{
+      const userId=localStorage.getItem(OFFLINE_LAST_USER_KEY);
+      if(!userId)return false;
+      const saved=readOfflineProfile(userId);
+      if(!saved?.profile || saved.profile.user_id!==userId)return false;
+      return enterOfflineSession({id:userId,email:saved.profile.email||''});
+    }catch(_){return false;}
   }
   function enterOfflineSession(user){
     const saved=readOfflineProfile(user.id);
@@ -1153,14 +1168,21 @@ body[data-theme-mode="dark"] .dashboard-tile,body[data-theme-mode="dark"] .repor
     });
   }
 
-  $('logoutBtn').onclick=async()=>{const oldUserId=currentUser?.id;if(client) await client.auth.signOut();if(oldUserId)localStorage.removeItem(offlineProfileKey(oldUserId));currentUser=null;profile=null;activeView='home';closeDrawer();show($('appSection'),false);show($('pendingSection'),false);show($('authSection'),true);show($('logoutBtn'),false);show($('menuToggle'),false);show($('profileBtn'),false);show($('updateBtn'),false);show($('installBtn'),false);$('appWindowOverlay').classList.remove('open');$('headerSchoolName').textContent='مدرسه‌یار';$('authMsg').textContent='';};
+  $('logoutBtn').onclick=async()=>{const oldUserId=currentUser?.id;if(client) await client.auth.signOut();if(oldUserId)localStorage.removeItem(offlineProfileKey(oldUserId));if(!oldUserId||localStorage.getItem(OFFLINE_LAST_USER_KEY)===String(oldUserId))localStorage.removeItem(OFFLINE_LAST_USER_KEY);currentUser=null;profile=null;activeView='home';closeDrawer();show($('appSection'),false);show($('pendingSection'),false);show($('authSection'),true);show($('logoutBtn'),false);show($('menuToggle'),false);show($('profileBtn'),false);show($('updateBtn'),false);show($('installBtn'),false);$('appWindowOverlay').classList.remove('open');$('headerSchoolName').textContent='مدرسه‌یار';$('authMsg').textContent='';};
   if(client){
     client.auth.getSession().then(({data,error})=>{
       if(data?.session){loadSession(data.session.user);return;}
-      if(!navigator.onLine || isNetworkFailure(error)){const savedUser=readPersistedAuthUser();if(savedUser)enterOfflineSession(savedUser);}
+      if(!navigator.onLine || isNetworkFailure(error)){
+        if(!enterLastOfflineSession()){
+          const savedUser=readPersistedAuthUser();if(savedUser)enterOfflineSession(savedUser);
+        }
+      }
     }).catch(error=>{
-      if(isNetworkFailure(error)){const savedUser=readPersistedAuthUser();if(savedUser)enterOfflineSession(savedUser);}
-      else console.warn('Session restore failed:',error);
+      if(isNetworkFailure(error)){
+        if(!enterLastOfflineSession()){
+          const savedUser=readPersistedAuthUser();if(savedUser)enterOfflineSession(savedUser);
+        }
+      } else console.warn('Session restore failed:',error);
     });
     client.auth.onAuthStateChange((_event,session)=>{if(session && !profile) setTimeout(()=>loadSession(session.user),0);});
   }
