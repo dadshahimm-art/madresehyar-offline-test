@@ -325,14 +325,29 @@ body[data-theme-mode="dark"] .dashboard-tile,body[data-theme-mode="dark"] .repor
   $('regRole').addEventListener('change',()=>{const manager=$('regRole').value==='admin';show($('schoolCodeGroup'),!manager);show($('schoolNameGroup'),manager);$('regSchoolCode').required=!manager;$('regSchoolName').required=manager;});
 
   $('loginForm').addEventListener('submit',async e=>{
-    e.preventDefault(); if(!client && !connect()) return;
-    msg($('authMsg'),'در حال ورود...','hint');
-    const identifier=$('loginEmail').value.trim();
+    e.preventDefault();
+    const identifier=$('loginEmail').value.trim().toLowerCase();
     if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier)){msg($('authMsg'),'آدرس ایمیل معتبر وارد کنید.');return;}
+    // Offline access is limited to the previously server-verified account on this device.
+    if(!navigator.onLine){
+      if(identifier!==OFFLINE_ALLOWED_EMAIL){msg($('authMsg'),'ورود آفلاین فقط برای حساب تعیین‌شده روی همین دستگاه فعال است.');return;}
+      if(enterLastOfflineSession(identifier))return;
+      msg($('authMsg'),'اطلاعات ورود آفلاین این حساب روی این دستگاه ذخیره نشده است. ابتدا با اینترنت وارد همین حساب شوید.');return;
+    }
+    if(!client && !connect()) return;
+    msg($('authMsg'),'در حال ورود...','hint');
     const credentials={email:identifier,password:$('loginPassword').value};
-    const {data,error}=await client.auth.signInWithPassword(credentials);
-    if(error){msg($('authMsg'),'ورود ناموفق: '+error.message);return;}
-    await loadSession(data.user);
+    try{
+      const {data,error}=await client.auth.signInWithPassword(credentials);
+      if(error){
+        if(isNetworkFailure(error) && identifier===OFFLINE_ALLOWED_EMAIL && enterLastOfflineSession(identifier))return;
+        msg($('authMsg'),'ورود ناموفق: '+error.message);return;
+      }
+      await loadSession(data.user);
+    }catch(error){
+      if(isNetworkFailure(error) && identifier===OFFLINE_ALLOWED_EMAIL && enterLastOfflineSession(identifier))return;
+      msg($('authMsg'),'ورود ناموفق: '+(error?.message||'خطای ارتباط با سرور'));
+    }
   });
 
   $('registerForm').addEventListener('submit',async e=>{
@@ -425,13 +440,18 @@ body[data-theme-mode="dark"] .dashboard-tile,body[data-theme-mode="dark"] .repor
       localStorage.setItem(OFFLINE_LAST_USER_KEY,String(userId));
     }catch(e){console.warn('Offline profile could not be saved:',e);}
   }
-  function enterLastOfflineSession(){
+  const OFFLINE_ALLOWED_EMAIL='dadshahimm@gmail.com';
+  function enterLastOfflineSession(requestedEmail=''){
     try{
+      const email=String(requestedEmail||'').trim().toLowerCase();
+      if(email && email!==OFFLINE_ALLOWED_EMAIL)return false;
       const userId=localStorage.getItem(OFFLINE_LAST_USER_KEY);
       if(!userId)return false;
       const saved=readOfflineProfile(userId);
       if(!saved?.profile || saved.profile.user_id!==userId)return false;
-      return enterOfflineSession({id:userId,email:saved.profile.email||''});
+      const cachedEmail=String(saved.profile.email||'').trim().toLowerCase();
+      if(cachedEmail!==OFFLINE_ALLOWED_EMAIL || (email && cachedEmail!==email))return false;
+      return enterOfflineSession({id:userId,email:cachedEmail});
     }catch(_){return false;}
   }
   function enterOfflineSession(user){
