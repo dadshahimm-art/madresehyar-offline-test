@@ -394,6 +394,28 @@ body[data-theme-mode="dark"] .dashboard-tile,body[data-theme-mode="dark"] .repor
   // Offline identity snapshot: only created after the server confirms an active account.
   function offlineProfileKey(userId){return 'madresehyar_offline_profile_'+userId;}
   function readOfflineProfile(userId){try{const raw=localStorage.getItem(offlineProfileKey(userId));return raw?JSON.parse(raw):null;}catch(_){return null;}}
+  function isNetworkFailure(error){
+    const message=String(error?.message||error||'').toLowerCase();
+    return !navigator.onLine || /failed to fetch|networkerror|network request failed|load failed|fetch failed|connection/.test(message);
+  }
+  // Read the already-persisted Supabase session locally. This is needed when
+  // getSession() cannot refresh an expired token because the device is offline.
+  function readPersistedAuthUser(){
+    const keys=[];
+    try{if(client?.auth?.storageKey)keys.push(client.auth.storageKey);}catch(_){}
+    try{if(config.url){const projectRef=new URL(config.url).hostname.split('.')[0];if(projectRef)keys.push('sb-'+projectRef+'-auth-token');}}catch(_){}
+    for(const key of [...new Set(keys)]){
+      try{
+        const raw=localStorage.getItem(key);if(!raw)continue;
+        const stored=JSON.parse(raw);
+        const session=stored?.currentSession||stored?.session||stored;
+        if(session?.user?.id)return session.user;
+        const token=session?.access_token||stored?.access_token;
+        if(token){const payload=JSON.parse(atob(token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')));if(payload.sub)return {id:payload.sub,email:payload.email||''};}
+      }catch(_){}
+    }
+    return null;
+  }
   function saveOfflineProfile(userId,profileData,schoolName){
     try{localStorage.setItem(offlineProfileKey(userId),JSON.stringify({profile:profileData,schoolName:schoolName||'مدرسه‌یار',savedAt:new Date().toISOString()}));}catch(e){console.warn('Offline profile could not be saved:',e);}
   }
@@ -417,9 +439,12 @@ body[data-theme-mode="dark"] .dashboard-tile,body[data-theme-mode="dark"] .repor
     currentUser=user;
     if(!navigator.onLine){enterOfflineSession(user);return;}
     const profileFields='user_id,username,full_name,email,role,status,phone,school_id,avatar_url';
-    let {data,error}=await client.from('user_profiles').select(profileFields).eq('user_id',user.id).maybeSingle();
+    let result;
+    try{result=await client.from('user_profiles').select(profileFields).eq('user_id',user.id).maybeSingle();}
+    catch(error){if(isNetworkFailure(error)&&enterOfflineSession(user))return;msg($('authMsg'),'دریافت پروفایل ناموفق بود: '+error.message);return;}
+    let {data,error}=result;
     if(error){
-      if(!navigator.onLine){enterOfflineSession(user);return;}
+      if(isNetworkFailure(error)&&enterOfflineSession(user))return;
       msg($('authMsg'),'دریافت پروفایل ناموفق بود: '+error.message);return;
     }
     if(error){msg($('authMsg'),'دریافت پروفایل ناموفق بود: '+error.message);return;}
@@ -465,8 +490,10 @@ body[data-theme-mode="dark"] .dashboard-tile,body[data-theme-mode="dark"] .repor
     }
     profile=data;
     // The authoritative role comes from the protected database function, not editable profile metadata.
-    const roleResult=await client.rpc('current_school_role');
-    if(roleResult.error){show($('authSection'),true);msg($('authMsg'),'تشخیص سطح دسترسی ناموفق بود: '+roleResult.error.message);return;}
+    let roleResult;
+    try{roleResult=await client.rpc('current_school_role');}
+    catch(error){if(isNetworkFailure(error)&&enterOfflineSession(user))return;show($('authSection'),true);msg($('authMsg'),'تشخیص سطح دسترسی ناموفق بود: '+error.message);return;}
+    if(roleResult.error){if(isNetworkFailure(roleResult.error)&&enterOfflineSession(user))return;show($('authSection'),true);msg($('authMsg'),'تشخیص سطح دسترسی ناموفق بود: '+roleResult.error.message);return;}
     if(roleResult.data) profile={...profile,role:roleResult.data};
     show($('authSection'),false);show($('setupNotice'),false);
     if(profile.status!=='active' && profile.role!=='super_admin'){
@@ -1128,7 +1155,13 @@ body[data-theme-mode="dark"] .dashboard-tile,body[data-theme-mode="dark"] .repor
 
   $('logoutBtn').onclick=async()=>{const oldUserId=currentUser?.id;if(client) await client.auth.signOut();if(oldUserId)localStorage.removeItem(offlineProfileKey(oldUserId));currentUser=null;profile=null;activeView='home';closeDrawer();show($('appSection'),false);show($('pendingSection'),false);show($('authSection'),true);show($('logoutBtn'),false);show($('menuToggle'),false);show($('profileBtn'),false);show($('updateBtn'),false);show($('installBtn'),false);$('appWindowOverlay').classList.remove('open');$('headerSchoolName').textContent='مدرسه‌یار';$('authMsg').textContent='';};
   if(client){
-    client.auth.getSession().then(({data})=>{if(data.session)loadSession(data.session.user);});
+    client.auth.getSession().then(({data,error})=>{
+      if(data?.session){loadSession(data.session.user);return;}
+      if(!navigator.onLine || isNetworkFailure(error)){const savedUser=readPersistedAuthUser();if(savedUser)enterOfflineSession(savedUser);}
+    }).catch(error=>{
+      if(isNetworkFailure(error)){const savedUser=readPersistedAuthUser();if(savedUser)enterOfflineSession(savedUser);}
+      else console.warn('Session restore failed:',error);
+    });
     client.auth.onAuthStateChange((_event,session)=>{if(session && !profile) setTimeout(()=>loadSession(session.user),0);});
   }
 })();

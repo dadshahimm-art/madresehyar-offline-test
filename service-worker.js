@@ -5,7 +5,7 @@
 'use strict';
 
 const CACHE_PREFIX = 'madresehyar-shell-';
-const CACHE_VERSION = 'v3';
+const CACHE_VERSION = 'v4';
 const CACHE_NAME = CACHE_PREFIX + CACHE_VERSION;
 const APP_SHELL_URL = new URL('./', self.registration.scope).href;
 const SUPABASE_CLIENT_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2';
